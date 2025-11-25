@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { useLoaderData, useSubmit, useNavigation } from "react-router";
 import { 
   Page, Layout, Card, Text, BlockStack, List, Badge, AppProvider, 
-  InlineStack, Box, TextField, Divider
+  InlineStack, Box, TextField, Divider, Banner
 } from "@shopify/polaris";
 import enTranslations from "@shopify/polaris/locales/en.json";
 import "@shopify/polaris/build/esm/styles.css";
@@ -10,40 +10,29 @@ import { scanStoreFront } from "../services/scanner.server";
 import { authenticate } from "../shopify.server";
 import prisma from "../db.server";
 
-// 1. BACKEND LOADER
 export const loader = async ({ request }) => {
   const { session } = await authenticate.admin(request);
   const scanResults = await scanStoreFront(session); 
   return { scanResults };
 };
 
-// 2. BACKEND ACTION (Handles the Saving)
 export const action = async ({ request }) => {
   const { session } = await authenticate.admin(request);
   const formData = await request.formData();
-  
-  const id = formData.get("id");
-  const cost = formData.get("cost");
-
   await prisma.appAudit.update({
-    where: { id: id },
-    data: { monthlyCost: parseFloat(cost) || 0 }
+    where: { id: formData.get("id") },
+    data: { monthlyCost: parseFloat(formData.get("cost")) || 0 }
   });
-
   return null;
 };
 
-// 3. FRONTEND UI
 export default function Index() {
   const { scanResults } = useLoaderData();
   const submit = useSubmit();
   const navigation = useNavigation();
-
   const [apps, setApps] = useState(scanResults || []);
 
-  useEffect(() => {
-    setApps(scanResults);
-  }, [scanResults]);
+  useEffect(() => { setApps(scanResults); }, [scanResults]);
 
   const handleCostChange = (index, newValue) => {
     const updatedApps = [...apps];
@@ -55,9 +44,22 @@ export default function Index() {
     submit({ id: id, cost: newCost }, { method: "post" });
   };
 
-  const totalMonthlyCost = apps.reduce((total, app) => {
-    return total + (parseFloat(app.monthlyCost) || 0);
-  }, 0);
+  const totalMonthlyCost = apps.reduce((total, app) => total + (parseFloat(app.monthlyCost) || 0), 0);
+  const highSpenderCount = apps.filter(app => app.monthlyCost > 50).length;
+
+  const getWeightBadge = (kb) => {
+    if (kb === 0) return <Badge tone="subdued">Unknown Size</Badge>;
+    if (kb < 20) return <Badge tone="success">Light ({kb.toFixed(1)} KB)</Badge>;
+    return <Badge tone="critical">Heavy ({kb.toFixed(1)} KB)</Badge>;
+  };
+
+  // NEW: Logic to determine if a row looks "Dangerous"
+  const getSuspiciousStyle = (cost) => {
+    if (parseFloat(cost) > 50) {
+        return { background: "#fff4f4", borderLeft: "4px solid #d82c0d" }; // Red tint
+    }
+    return { background: "transparent", borderLeft: "4px solid transparent" };
+  };
 
   return (
     <AppProvider i18n={enTranslations}>
@@ -65,12 +67,19 @@ export default function Index() {
         <Layout>
           
           <Layout.Section>
+            {/* Show a warning banner if they are spending a lot */}
+            {highSpenderCount > 0 && (
+                <Banner tone="warning" title="High Spending Detected">
+                    <p>You have {highSpenderCount} apps costing over $50/month. Review them below.</p>
+                </Banner>
+            )}
+          </Layout.Section>
+
+          <Layout.Section>
             <Card>
                 <BlockStack gap="200">
                     <Text variant="headingSm" tone="subdued">Estimated Monthly Waste</Text>
-                    <Text variant="heading3xl" as="h2">
-                        ${totalMonthlyCost.toFixed(2)}
-                    </Text>
+                    <Text variant="heading2xl" as="h2">${totalMonthlyCost.toFixed(2)}</Text>
                     {navigation.state === "submitting" && <Text tone="success">Saving...</Text>}
                 </BlockStack>
             </Card>
@@ -79,7 +88,7 @@ export default function Index() {
           <Layout.Section>
             <Card>
               <BlockStack gap="500">
-                <Text as="h2" variant="headingMd">Detected Apps</Text>
+                <Text as="h2" variant="headingMd">Detected Apps & Performance Impact</Text>
                 
                 {(!apps || apps.length === 0) ? (
                   <Text tone="subdued">No external scripts found.</Text>
@@ -87,19 +96,16 @@ export default function Index() {
                   <List type="number">
                     {apps.map((script, index) => (
                       <List.Item key={script.id}>
-                        <Box paddingBlockEnd="400">
+                        {/* WRAP ROW IN A BOX WITH DYNAMIC COLOR */}
+                        <div style={{ ...getSuspiciousStyle(script.monthlyCost), padding: "10px", borderRadius: "4px", marginBottom: "8px" }}>
                             <InlineStack align="space-between" blockAlign="center">
-                                
                                 <BlockStack gap="200">
                                     <InlineStack gap="200">
-                                        <Text as="span" fontWeight="bold" variant="bodyLg">
-                                            {script.appName}
-                                        </Text>
-                                        <Badge tone="success">Identified</Badge>
+                                        <Text as="span" fontWeight="bold" variant="bodyLg">{script.appName}</Text>
+                                        {getWeightBadge(script.sizeKb)}
                                     </InlineStack>
-                                    {/* SAFELY HANDLE THE URL STRING */}
                                     <Text as="p" tone="subdued" variant="bodySm">
-                                        {(script.scriptUrl || "").substring(0, 50)}...
+                                        {(script.scriptUrl || "").substring(0, 60)}...
                                     </Text>
                                 </BlockStack>
 
@@ -115,10 +121,8 @@ export default function Index() {
                                         onBlur={() => handleSave(script.id, script.monthlyCost)}
                                     />
                                 </div>
-
                             </InlineStack>
-                        </Box>
-                        {index < apps.length - 1 && <Divider />}
+                        </div>
                       </List.Item>
                     ))}
                   </List>
